@@ -53,6 +53,17 @@ export function upgradeFrameForId(upgradeId: string | undefined): string | null 
   return null;
 }
 
+/**
+ * 卡面图标区 HTML：只有能映射到 upg-* 帧（frame 非空）时才占位。
+ * 无帧卡的「文字兜底」已由卡面 effect 行承担，再把 effectText 塞进图标盒会让玩家看到两遍同一行
+ * （ui-audit-backlog §15：只调整布局、不编造像素，等正式帧到货再补图标）。
+ */
+export function cardIconHtml(frame: string | null, effectText: string, unlockVariant = false): string {
+  if (!frame) return '';
+  const star = unlockVariant ? '<div class="bmv-star">★</div>' : '';
+  return `<div class="bmv-upgrade-icon bmv-v2-icon"><span class="bmv-v2-icon-text">${escapeHtml(effectText)}</span>${star}</div>`;
+}
+
 const DEFAULT_TIMEOUT_SECONDS = 30;
 const CLICK_MAX_DURATION_MS = 500;
 const CLICK_MAX_DRAG_PX = 10;
@@ -147,14 +158,15 @@ export class LevelUpOverlay {
   // —— 渲染（B6-W3：v3 卡 + 席位角标 + 卡类徽记）——
   private renderV2(): void {
     this.cards.forEach((card, i) => {
-      card.classList.remove('bmv-selected');
+      card.classList.remove('bmv-selected', 'bmv-no-icon');
       card.innerHTML = '';
       const option = this.optionsV2?.[i];
       if (!option) return;
-      const star = option.unlockVariant ? '★' : '';
-      // NV-INTEG-FIX P1：图标区优先贴 upg-* 帧（加载失败保留文字兜底，preferFrameImg 语义）
-      const iconInner =
-        `<div class="bmv-upgrade-icon bmv-v2-icon"><span class="bmv-v2-icon-text">${escapeHtml(option.effectText)}</span>${star ? '<div class="bmv-star">' + star + '</div>' : ''}</div>`;
+      // NV-INTEG-FIX P1：图标区优先贴 upg-* 帧（加载失败保留文字兜底，preferFrameImg 语义）；
+      // 无帧卡不占位（见 cardIconHtml：避免与 effect 行重复）
+      const frame = upgradeFrameForId(option.upgradeId);
+      const iconInner = cardIconHtml(frame, option.effectText, option.unlockVariant);
+      if (!iconInner) card.classList.add('bmv-no-icon');
       // 席位角标（P1~P5 保底席位命中 = related；gdd-talent-tree §⑧）+ 卡类徽记（id 前缀映射）
       // P2-2（NV-REVIEW-FIX-F）：按席位号明示「P1 保底」…「P5 保底」，替代泛「保底」
       const seatBadge = option.related
@@ -183,7 +195,6 @@ export class LevelUpOverlay {
       // 卡面底色分型（asset-spec §1.6：机制蓝紫 / 数值金）
       card.classList.add(option.cardKind === 'amber-gold' ? 'bmv-numeric-card' : 'bmv-mechanic-card');
       // NV-INTEG-FIX P1：upg-* 帧贴图（40 帧图标池；帧缺失/404 时 span 文字自动保留）
-      const frame = upgradeFrameForId(option.upgradeId);
       if (frame) {
         const iconHost = card.querySelector('.bmv-v2-icon');
         if (iconHost) preferFrameImg(iconHost as HTMLElement, frame);
@@ -338,6 +349,9 @@ export class LevelUpOverlay {
         background: #0B0E14; border: 2px solid #2A3346; border-radius: 10px;
         position: relative;
       }
+      /* 无帧卡（mc_* / up_d_*）：不留空图标位，徽记与文案整体居中（ui-audit-backlog §15） */
+      .bmv-upgrade-card.bmv-no-icon { justify-content: center; }
+      .bmv-no-icon .bmv-upgrade-copy { justify-content: center; }
       /* NV-INTEG-FIX P1：upg-* 帧贴图（铺满图标区；404 时 span 文字兜底可见） */
       .bmv-v2-icon img.bmv-frame-img {
         display: block; width: 100%; height: 100%;
