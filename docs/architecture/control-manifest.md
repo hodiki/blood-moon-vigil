@@ -148,12 +148,15 @@
 
 | GamePhase | 移动输入 | 暂停键 | 升级卡点击 | 结算按钮 | 摇杆可见 |
 |---|---|---|---|---|---|
+| PROLOGUE | ❌ 冻结 | ❌ 不响应（Esc 由序章消费 = 推进 / 跳过当前屏，BUG-4） | — | — | ❌ 隐藏 |
+| EXCLUSIVE_SELECT | ❌ 冻结 | ❌ 不响应（专武抉择优先） | — | — | ❌ 隐藏 |
 | RUNNING | ✅ 响应 | ✅ 响应 | — | — | ✅ |
 | LEVEL_UP | ❌ 冻结 | ❌ 不响应（升级优先） | ✅ 响应（桌面另支持数字键 1/2/3 直选，U6） | — | ❌ 隐藏 |
 | PAUSED | ❌ 冻结 | ✅ 响应（恢复） | — | — | ❌ 隐藏 |
 | GAMEOVER | ❌ 冻结 | ❌ | — | ✅ 响应 | ❌ 隐藏 |
 
 > 实现要点：`GameState.set()` 集中副作用（physics/tweens/粒子/输入）；`input` 适配器依据 `state.get()` 短路。
+> **三个冻结相位的暂停键语义（2026-12-11 补全，对应 `ui-audit-backlog §4` 裁定）**：`PROLOGUE` 的 Esc 被序章自己消费（推进），`EXCLUSIVE_SELECT` / `LEVEL_UP` 的 Esc 落到 `togglePause` 为 no-op。理由是世界已冻结、暂停无时间意义；且给 `LEVEL_UP` 叠开暂停面板会与 30s 自动选卡定时器冲突（详见 backlog §4 的改动顺序）。
 
 ---
 
