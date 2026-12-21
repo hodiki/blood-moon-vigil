@@ -1,12 +1,10 @@
 /**
- * 守誓者专用入盒：192 画布、统一比例、以头部（上 20% 内容）横向对齐。
- * 用法：box-knight <ref.png> <out.png> ...  自动用第一张定比例
+ * 方形入盒：默认 192 画布（守誓者）、统一比例、以头部（上 20% 内容）横向对齐。
+ * 模块调用 placeFrame(path, outPath, scale, { box, foot }) 可指定其它方形画布。
  */
 import { readRgba, writeRgba } from "./read-png.mjs";
 
-const BOX = 192;
-const FOOT = 191;
-const CONTENT_H = 168;
+const DEF = { box: 192, foot: 191, contentH: 168 };
 
 function bbox(rgba, W, H, alphaMin = 8) {
   let top = H, bot = -1, mn = W, mx = -1;
@@ -60,13 +58,15 @@ export async function loadFrame(path) {
   return { rgba, W, H, box, headX: headCenterX(rgba, W, box) };
 }
 
-/** 按给定比例把一张帧放到 192 画布：头部质心 x=96，最低行 y=191 */
-export async function placeFrame(path, outPath, scale) {
+/** 按给定比例放入方形画布：默认头部质心 x=96 / 最低行 y=191；opts.box / foot 可指定其它方形画布 */
+export async function placeFrame(path, outPath, scale, opts = {}) {
+  const BOX = opts.box ?? DEF.box;
+  const FOOT = opts.foot ?? DEF.foot;
   const f = await loadFrame(path);
   const dw = Math.max(1, Math.round(f.W * scale));
   const dh = Math.max(1, Math.round(f.H * scale));
   const out = new Uint8Array(BOX * BOX * 4);
-  const shiftX = Math.round(96 - f.headX * scale);
+  const shiftX = Math.round(BOX / 2 - f.headX * scale);
   const shiftY = FOOT - f.box.bot * scale;
   for (let y = 0; y < dh; y++) {
     for (let x = 0; x < dw; x++) {
