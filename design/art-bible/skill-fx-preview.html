@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>技能特效预览 v2 · 按专武衍生技实况</title>
+<style>
+  :root{
+    --bg:#0a0b10; --panel:#12141c; --line:#242838;
+    --cyan:#7FD1FF; --silver:#E8F0FA; --gold:#FFC93C; --blood:#7E1E1E; --blood2:#C2452D;
+    --text:#E8ECF5; --dim:#7C869B;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;overflow:hidden}
+  #wrap{display:flex;height:100%}
+  #stage{flex:1;position:relative;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#0a0b10;border-radius:10px;box-shadow:0 0 0 1px #1d2130 inset}
+  #side{width:320px;flex:0 0 320px;background:var(--panel);border-left:1px solid var(--line);
+    padding:14px 14px;overflow-y:auto}
+  h1{font-size:13px;margin:0 0 3px;letter-spacing:.4px}
+  .sub{font-size:11px;color:var(--dim);margin-bottom:12px;line-height:1.5}
+  .btn{display:flex;align-items:center;gap:9px;width:100%;margin-bottom:7px;padding:8px 10px;
+    background:#1a1d28;border:1px solid #2a2f42;border-radius:8px;color:var(--text);
+    font-size:12.5px;cursor:pointer;text-align:left;transition:.12s}
+  .btn:hover{background:#222736;border-color:#3a4157}
+  .dot{width:8px;height:8px;border-radius:50%;flex:0 0 8px}
+  .cd{margin-left:auto;font-size:10px;font-family:monospace;color:var(--dim)}
+  .cd.ready{color:var(--gold)}
+  .sec{font-size:10px;color:var(--dim);letter-spacing:1px;margin:14px 0 7px;
+    border-top:1px solid var(--line);padding-top:11px}
+  .legend{font-size:11px;color:var(--dim);line-height:1.85}
+  .legend b{color:var(--text);font-weight:600}
+  .tag{display:inline-block;font-size:9px;padding:1px 5px;border-radius:3px;margin-left:4px;
+    border:1px solid #34506b;color:#8FC6F0}
+  .tag.warn{border-color:#7a3b3b;color:#E09A9A}
+  .sw{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;vertical-align:middle}
+  .note{font-size:10.5px;color:#5f6a80;line-height:1.6;margin-top:8px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="stage"><canvas id="cv"></canvas></div>
+  <div id="side">
+    <h1>技能特效预览 v3</h1>
+    <div class="sub">四个已定稿 + <b>三个待审设计</b>（5–7）。<br>1–7 释放，A 依次，R 重置，K 模拟击杀。</div>
+    <div id="list"></div>
+    <button class="btn" id="allBtn"><span class="dot" style="background:var(--gold)"></span>依次播放<span class="cd">A</span></button>
+    <button class="btn" id="resetBtn"><span class="dot" style="background:#4a5166"></span>重置<span class="cd">R</span></button>
+    <button class="btn" id="killBtn"><span class="dot" style="background:var(--blood2)"></span>模拟击杀（狂化吸回）<span class="cd">K</span></button>
+
+    <div class="sec">本版修正点</div>
+    <div class="legend">
+      <div><b>提灯</b> 无半径·全屏眩晕<span class="tag warn">不画圆环</span></div>
+      <div><b>誓约</b> 无半径·全屏减速<span class="tag warn">波推到屏外</span></div>
+      <div><b>血影</b> 朝<b>最密方向</b>冲 200<span class="tag">非朝鼠标</span></div>
+      <div><b>狂化</b> 6s 状态<span class="tag">倒数环＝计时器</span></div>
+    </div>
+
+    <div class="sec">第二批（待审，5–7）</div>
+    <div class="legend">
+      <div><b>左轮</b> 点与线 · 六连发<span class="tag">0.6s 内打完</span></div>
+      <div><b>狙击</b> 1.2s 蓄力 → 贯穿<span class="tag">与血影靠前摇区分</span></div>
+      <div><b>审判</b> 垂直落下<span class="tag">唯一纵向轴</span></div>
+    </div>
+
+    <div class="sec">现有实现缺口</div>
+    <div class="legend">
+      <div>· 提灯环用 <code>xw_lantern.radius??90</code>，非技能范围</div>
+      <div>· <code>requiemWave</code> 已写但<b>从未调用</b></div>
+      <div>· 冲刺只有残影，无走廊/起手/印记</div>
+      <div>· 狂化只有一次性粒子，无 6s 常驻</div>
+    </div>
+    <div class="note">本页只做视觉判断，判定以代码为准。</div>
+  </div>
+</div>
+<script>
+// ===== 与 exclusive.ts 对齐的实况参数 =====
+const SK = {
+  lantern: { cd:20, stunMs:2000, waveMs:520, edgeMs:560, ammoMs:300 },
+  dash:    { cd:14, distance:200, corridor:120, trailMs:250, ghosts:3, sparks:8,
+             markMs:5000, smearMs:140 },
+  requiem: { cd:20, waveMs:900, waves:3, waveDelay:220, slowMs:3000, heal:20, motes:12, squash:0.52 },
+  rage:    { cd:20, durMs:6000, ringR:72, squash:0.45, burstMs:300, peak:100, orbs:4 },
+  // —— 第二批（待审）——
+  revolver:{ cd:14, shots:6, gapMs:100, dmg:12, muzzleMs:80, tracerMs:140,
+             hitMs:60, markMs:6000, markSize:8 },
+  snipe:   { cd:20, chargeMs:1200, ringFrom:60, ringTo:10,
+             beamMs:180, afterMs:300, totemMs:3000, totemR:60 },
+  judgment:{ cd:20, blades:3, bladeDelayMs:80, fallMs:280, landR:60,
+             mainR:160, mainMs:350, spinMs:2000, auraR:22, auraMs:5000, emberMs:3000 },
+};
+const READY={r0:18,r1:30,ms:400,width:2.5,a:0.9};
+const C={cyan:'#7FD1FF',silver:'#E8F0FA',ash:'#B9C4D6',gold:'#FFC93C',
+         blood:'#7E1E1E',blood2:'#C2452D'};
+
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+let W=0,H=0,DPR=Math.min(devicePixelRatio||1,2);
+function fit(){
+  const st=document.getElementById('stage');
+  W=Math.min(st.clientWidth-44,980); H=Math.min(st.clientHeight-44,640);
+  cv.width=W*DPR; cv.height=H*DPR; cv.style.width=W+'px'; cv.style.height=H+'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+addEventListener('resize',fit);
+
+const player={x:0,y:0,r:13,raging:0};
+let enemies=[], companion={x:0,y:0,r:9,glow:0};
+function resetScene(){
+  player.x=W/2; player.y=H/2+80; player.raging=0;
+  const pos=[[-190,-60],[-110,-140],[-20,-170],[95,-135],[175,-55],[-215,30],[195,55],[-70,90],[105,100],[0,-60]];
+  enemies=pos.map(([dx,dy],i)=>({x:W/2+dx,y:H/2+dy-10,r:11+(i%3)*2,stun:0,slow:0,mark:0,flash:0,alive:true}));
+  companion.x=W/2+60; companion.y=H/2+90; companion.glow=0;
+}
+
+const fx=[], cd={}, MAX={};
+Object.keys(SK).forEach(k=>{MAX[k]=SK[k].cd*1000;cd[k]=0;});
+let lastT=performance.now();
+
+const add=o=>{fx.push(o);return o;};
+const eoC=t=>1-Math.pow(1-t,3), eoQ=t=>1-(1-t)*(1-t);
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
+// ===== 1 提灯：全屏（无半径）=====
+function castLantern(){
+  const S=SK.lantern;
+  const R=Math.hypot(W,H)*0.52;
+  add({t:0,dur:120,draw(p){
+    const a=p<.5?p/.5:1-(p-.5)/.5;
+    ctx.save();ctx.globalAlpha=a;ctx.fillStyle='#EAF8FF';
+    ctx.beginPath();ctx.arc(player.x,player.y-16,6+6*a,0,6.2832);ctx.fill();ctx.restore();
+  }});
+  add({t:0,dur:S.waveMs,draw(p){
+    const r=R*eoC(p);
+    ctx.save();ctx.globalAlpha=1-.15*p;ctx.strokeStyle=C.cyan;
+    ctx.lineWidth=8+(1-8)*p;
+    ctx.beginPath();ctx.arc(player.x,player.y,r,0,6.2832);ctx.stroke();ctx.restore();
+  }});
+  add({t:0,dur:S.edgeMs,draw(p){
+    const a=(p<.35?p/.35:1-(p-.35)/.65)*0.35;
+    ctx.save();ctx.globalAlpha=a;
+    const g=ctx.createLinearGradient(0,0,0,46);
+    g.addColorStop(0,C.cyan);g.addColorStop(1,'rgba(127,209,255,0)');
+    ctx.fillStyle=g;ctx.fillRect(0,0,W,46);
+    ctx.save();ctx.translate(0,H);ctx.scale(1,-1);ctx.fillStyle=g;ctx.fillRect(0,0,W,46);ctx.restore();
+    const g2=ctx.createLinearGradient(0,0,46,0);
+    g2.addColorStop(0,C.cyan);g2.addColorStop(1,'rgba(127,209,255,0)');
+    ctx.fillStyle=g2;ctx.fillRect(0,0,46,H);
+    ctx.save();ctx.translate(W,0);ctx.scale(-1,1);ctx.fillStyle=g2;ctx.fillRect(0,0,46,H);ctx.restore();
+    ctx.restore();
+  }});
+  add({t:0,dur:S.ammoMs,draw(p){
+    const r=30-16*eoC(p);
+    ctx.save();ctx.globalAlpha=(1-p)*.9;ctx.strokeStyle=C.gold;ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(player.x,player.y+2,r,0,6.2832);ctx.stroke();ctx.restore();
+  }});
+  enemies.forEach(e=>{ if(e.alive) e.stun=S.stunMs; });
+}
+
+// ===== 2 血影：朝最密方向（16 向扫描，走廊半宽 60）=====
+function densestDir(){
+  let best={x:1,y:0}, bestScore=-1;
+  for(let i=0;i<16;i++){
+    const a=i/16*6.2832, dx=Math.cos(a), dy=Math.sin(a);
+    let score=0;
+    for(const e of enemies){
+      if(!e.alive)continue;
+      const rx=e.x-player.x, ry=e.y-player.y;
+      const along=rx*dx+ry*dy, side=Math.abs(-rx*dy+ry*dx);
+      if(along<=0||along>260)continue;
+      if(side>60)continue;
+      score+=(1-along/260)*(1-side/60);
+    }
+    if(score>bestScore){bestScore=score;best={x:dx,y:dy};}
+  }
+  return best;
+}
+function castDash(){
+  const S=SK.dash, d=densestDir();
+  const x0=player.x,y0=player.y;
+  const x1=x0+d.x*S.distance, y1=y0+d.y*S.distance;
+  const nx=-d.y, ny=d.x;
+  add({t:0,dur:S.trailMs,draw(p){
+    const e=eoC(Math.min(1,p*1.45));
+    player.x=clamp(x0+(x1-x0)*e,20,W-20);
+    player.y=clamp(y0+(y1-y0)*e,20,H-20);
+  }});
+  add({t:0,dur:S.trailMs+120,draw(p){
+    ctx.save();ctx.globalAlpha=(1-p)*.07;ctx.strokeStyle=C.silver;
+    ctx.lineWidth=S.corridor;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(x0,y0);ctx.lineTo(x1,y1);ctx.stroke();ctx.restore();
+  }});
+  add({t:0,dur:S.trailMs,draw(p){
+    ctx.save();ctx.globalAlpha=(1-p)*.9;ctx.strokeStyle=C.silver;ctx.lineCap='round';
+    ctx.lineWidth=18+(4-18)*p;
+    ctx.beginPath();ctx.moveTo(x0,y0);ctx.lineTo(x1,y1);ctx.stroke();ctx.restore();
+  }});
+  for(let i=1;i<=S.ghosts;i++){
+    const t=i/(S.ghosts+1);
+    add({t:0,dur:S.trailMs+90,draw(p){
+      ctx.save();ctx.globalAlpha=(1-p)*.34;ctx.fillStyle=C.silver;
+      ctx.beginPath();ctx.arc(x0+(x1-x0)*t,y0+(y1-y0)*t,10,0,6.2832);ctx.fill();ctx.restore();
+    }});
+  }
+  add({t:0,dur:S.smearMs,draw(p){
+    const a0=Math.atan2(d.y,d.x);
+    ctx.save();ctx.globalAlpha=(1-p)*.9;ctx.strokeStyle=C.blood2;ctx.lineWidth=2.5;
+    ctx.beginPath();ctx.arc(x0,y0,20+p*10,a0-0.9,a0+0.9);ctx.stroke();ctx.restore();
+  }});
+  for(let i=0;i<S.sparks;i++){
+    const t=(i+1)/(S.sparks+1);
+    add({t:0,dur:400,draw(p){
+      ctx.save();ctx.globalAlpha=(1-p)*.8;ctx.fillStyle=C.blood2;
+      ctx.beginPath();ctx.arc(x0+(x1-x0)*t,y0+(y1-y0)*t,2.4,0,6.2832);ctx.fill();ctx.restore();
+    }});
+  }
+  enemies.forEach(e=>{
+    if(!e.alive)return;
+    if(distSeg(e.x,e.y,x0,y0,x1,y1)<e.r+60){ e.mark=S.markMs; e.flash=180; }
+  });
+  add({t:0,dur:S.markMs,draw(p){
+    enemies.forEach(e=>{ if(e.mark>0){
+      ctx.save();ctx.globalAlpha=(1-p)*.9;ctx.strokeStyle=C.blood;ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(e.x,e.y,e.r+4,-1.57,-1.57+6.2832*(1-p));ctx.stroke();ctx.restore();
+    }});
+  }});
+}
+function distSeg(px,py,x1,y1,x2,y2){
+  const dx=x2-x1,dy=y2-y1,l2=dx*dx+dy*dy;
+  let t=l2?((px-x1)*dx+(py-y1)*dy)/l2:0;t=clamp(t,0,1);
+  return Math.hypot(px-(x1+t*dx),py-(y1+t*dy));
+}
+
+// ===== 3 誓约：全屏减速（无半径），三波推出屏外 =====
+function castEcho(){
+  const S=SK.requiem;
+  const R=Math.hypot(W,H)*0.62;
+  for(let i=0;i<S.waves;i++){
+    add({t:-i*S.waveDelay,dur:S.waveMs,draw(p){
+      if(p<0)return;
+      const r=R*eoQ(p), a=[1,.6,.35][i]*(1-p*.85);
+      // 地面椭圆涟漪：贴地推出去，和提灯"屏幕圆波"明确区分
+      ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=C.ash;ctx.lineWidth=[3.5,2.4,1.4][i];
+      ctx.translate(player.x,player.y+12);ctx.scale(1,S.squash);
+      ctx.beginPath();ctx.arc(0,0,r,0,6.2832);ctx.stroke();ctx.restore();
+    }});
+  }
+  add({t:0,dur:S.slowMs,draw(p){
+    const a=.55*(1-p*.85);
+    ctx.save();
+    enemies.forEach(e=>{ if(e.alive&&e.slow>0){
+      ctx.globalAlpha=a;ctx.fillStyle='#040509';
+      ctx.beginPath();ctx.ellipse(e.x,e.y+e.r*.6,e.r*1.7,e.r*.75,0,0,6.2832);ctx.fill();
+      ctx.globalAlpha=a*.7;ctx.strokeStyle=C.ash;ctx.lineWidth=1;
+      ctx.beginPath();ctx.ellipse(e.x,e.y+e.r*.6,e.r*1.7,e.r*.75,0,0,6.2832);ctx.stroke();
+    }});
+    ctx.restore();
+  }});
+  add({t:0,dur:600,draw(p){
+    ctx.save();ctx.globalAlpha=1-p;ctx.fillStyle=C.gold;
+    for(let i=0;i<S.motes;i++){
+      const ang=i/S.motes*6.2832+1.2, d=12+34*p;
+      ctx.beginPath();ctx.arc(player.x+Math.cos(ang)*d*.6,player.y-20-Math.sin(ang)*d*.9,1.8,0,6.2832);ctx.fill();
+    }
+    ctx.globalAlpha=(1-p)*.95;ctx.font='bold 15px monospace';ctx.textAlign='center';
+    ctx.fillText('+'+S.heal,player.x+24,player.y-40-26*p);ctx.restore();
+  }});
+  companion.glow=900;
+  add({t:0,dur:900,draw(p){
+    ctx.save();ctx.globalAlpha=(1-p)*.85;ctx.strokeStyle=C.gold;ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(companion.x,companion.y,14+10*p,0,6.2832);ctx.stroke();ctx.restore();
+  }});
+  enemies.forEach(e=>{ if(e.alive) e.slow=S.slowMs; });
+}
+
+// ===== 4 狂化：6s 倒数环（计时器，非判定）=====
+function castRage(){
+  const S=SK.rage;
+  player.raging=S.durMs;
+  add({t:0,dur:S.burstMs,draw(p){
+    const r=S.peak*eoC(p);
+    ctx.save();ctx.translate(player.x,player.y);ctx.scale(1,S.squash);
+    ctx.globalAlpha=(1-p)*.9;ctx.strokeStyle=C.blood2;ctx.lineWidth=3*(1-p)+.6;
+    ctx.beginPath();ctx.arc(0,0,r,0,6.2832);ctx.stroke();ctx.restore();
+  }});
+  add({t:0,dur:S.durMs,draw(p){
+    const left=1-p;
+    ctx.save();ctx.translate(player.x,player.y);ctx.scale(1,S.squash);
+    ctx.globalAlpha=.22;ctx.strokeStyle=C.blood2;ctx.lineWidth=1;
+    ctx.beginPath();ctx.arc(0,0,S.ringR,0,6.2832);ctx.stroke();
+    const ri=S.ringR*left;
+    if(ri>0.5){
+      ctx.globalAlpha=.30;ctx.fillStyle=C.blood2;
+      ctx.beginPath();ctx.arc(0,0,ri,0,6.2832);ctx.fill();
+      ctx.globalAlpha=1;ctx.lineWidth=2.6;ctx.strokeStyle='#E06A4E';
+      ctx.beginPath();ctx.arc(0,0,ri,0,6.2832);ctx.stroke();
+    }
+    ctx.restore();
+  }});
+  add({t:0,dur:S.durMs,draw(p){
+    const a=p>.96?(1-p)/.04:1;
+    ctx.save();ctx.globalAlpha=a*.85;ctx.strokeStyle=C.blood2;ctx.lineWidth=1;
+    ctx.beginPath();ctx.arc(player.x,player.y-4,player.r+2,0,6.2832);ctx.stroke();ctx.restore();
+  }});
+}
+function killOne(){
+  const alive=enemies.filter(e=>e.alive);
+  if(!alive.length) return;
+  const e=alive[Math.floor(Math.random()*alive.length)];
+  e.alive=false;
+  if(player.raging>0){
+    const ox=e.x, oy=e.y;
+    add({t:0,dur:350,draw(p){
+      ctx.save();ctx.globalAlpha=1-p;ctx.fillStyle=C.blood2;
+      for(let i=0;i<4;i++){
+        const a=i/4*6.2832+p*3;
+        const x=ox+(player.x-ox)*eoC(p)+Math.cos(a)*10*(1-p);
+        const y=oy+(player.y-oy)*eoC(p)+Math.sin(a)*10*(1-p);
+        ctx.beginPath();ctx.arc(x,y,2.2,0,6.2832);ctx.fill();
+      }
+      ctx.restore();
+    }});
+  }
+}
+
+
+// ===== 5 圣徒左轮技：六道弹道 + 圣痕 =====
+// 六发要"扇开"才读得出连射：先取最近，再贪心选角度离得最远的
+function spreadTargets(n){
+  const pool=enemies.filter(e=>e.alive)
+    .map(e=>({e,ang:Math.atan2(e.y-player.y,e.x-player.x),
+              d:Math.hypot(e.x-player.x,e.y-player.y)}))
+    .sort((a,b)=>a.d-b.d);
+  if(!pool.length) return [];
+  const picked=[pool.shift()];
+  while(picked.length<n&&pool.length){
+    let best=0,bestScore=-1;
+    for(let i=0;i<pool.length;i++){
+      let minA=9;
+      for(const q of picked){
+        let d=Math.abs(Math.atan2(Math.sin(pool[i].ang-q.ang),Math.cos(pool[i].ang-q.ang)));
+        if(d<minA)minA=d;
+      }
+      const score=minA*3 - pool[i].d/400;
+      if(score>bestScore){bestScore=score;best=i;}
+    }
+    picked.push(pool.splice(best,1)[0]);
+  }
+  return picked.map(o=>o.e);
+}
+function castRevolver(){
+  const S=SK.revolver;
+  const tg=spreadTargets(S.shots);
+  if(!tg.length) return;
+  for(let i=0;i<S.shots;i++){
+    const e=tg[i%tg.length];
+    const delay=i*S.gapMs;
+    // 枪口焰
+    add({t:-delay,dur:S.muzzleMs,draw(p){
+      if(p<0)return;
+      const a=1-p, ang=Math.atan2(e.y-player.y,e.x-player.x);
+      const mx=player.x+Math.cos(ang)*14, my=player.y-4+Math.sin(ang)*14;
+      ctx.save();ctx.globalAlpha=a;ctx.fillStyle=C.gold;
+      ctx.beginPath();ctx.arc(mx,my,5+3*a,0,6.2832);ctx.fill();ctx.restore();
+    }});
+    // 弹道
+    add({t:-delay,dur:S.tracerMs,draw(p){
+      if(p<0)return;
+      ctx.save();ctx.globalAlpha=(1-p)*.95;ctx.strokeStyle=C.silver;ctx.lineCap='round';
+      ctx.lineWidth=4+(1.5-4)*p;
+      const ang=Math.atan2(e.y-player.y,e.x-player.x);
+      ctx.beginPath();
+      ctx.moveTo(player.x+Math.cos(ang)*14, player.y-4+Math.sin(ang)*14);
+      ctx.lineTo(e.x,e.y);ctx.stroke();ctx.restore();
+    }});
+    // 命中白闪
+    add({t:-delay-S.tracerMs,dur:S.hitMs,draw(p){
+      if(p<0)return;
+      ctx.save();ctx.globalAlpha=1-p;ctx.strokeStyle='#FFFFFF';ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(e.x,e.y,e.r+3,0,6.2832);ctx.stroke();ctx.restore();
+    }});
+  }
+  // 圣痕十字（末发目标）
+  const last=tg[0];
+  add({t:-(S.shots-1)*S.gapMs,dur:S.markMs,draw(p){
+    if(p<0)return;
+    const a=1-p*0.6, s=S.markSize;
+    ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=C.gold;ctx.lineWidth=2;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(last.x-s,last.y);ctx.lineTo(last.x+s,last.y);
+    ctx.moveTo(last.x,last.y-s);ctx.lineTo(last.x,last.y+s);ctx.stroke();ctx.restore();
+  }});
+}
+
+// ===== 6 月痕狙击：1.2s 蓄力 → 贯穿全屏 =====
+function castSnipe(){
+  const S=SK.snipe;
+  const d=densestDir();
+  const L=Math.hypot(W,H);
+  const x1=player.x+d.x*L, y1=player.y+d.y*L;
+  // 蓄力
+  add({t:0,dur:S.chargeMs,draw(p){
+    const a=0.15+0.60*p;
+    const jx=(Math.random()-.5)*2, jy=(Math.random()-.5)*2;
+    ctx.save();ctx.globalAlpha=a;ctx.strokeStyle=C.silver;ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(player.x,player.y-4);
+    ctx.lineTo(x1+jx,y1+jy);ctx.stroke();
+    // 收缩环
+    const r=S.ringFrom+(S.ringTo-S.ringFrom)*p;
+    ctx.globalAlpha=.85;ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(player.x,player.y-4,r,0,6.2832);ctx.stroke();
+    ctx.restore();
+  }});
+  // 蓄满白闪
+  add({t:-(S.chargeMs-80),dur:160,draw(p){
+    if(p<0)return;
+    ctx.save();ctx.globalAlpha=(1-p)*.9;ctx.strokeStyle='#FFFFFF';ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(player.x,player.y-4,S.ringTo+6,0,6.2832);ctx.stroke();ctx.restore();
+  }});
+  // 光柱
+  add({t:-S.chargeMs,dur:S.beamMs,draw(p){
+    if(p<0)return;
+    ctx.save();ctx.globalAlpha=(1-p*.7);ctx.strokeStyle=C.silver;ctx.lineCap='round';
+    ctx.lineWidth=14+(2-14)*p;
+    ctx.beginPath();ctx.moveTo(player.x,player.y-4);ctx.lineTo(x1,y1);ctx.stroke();ctx.restore();
+  }});
+  // 残线
+  add({t:-(S.chargeMs+S.beamMs),dur:S.afterMs,draw(p){
+    if(p<0)return;
+    ctx.save();ctx.globalAlpha=(1-p)*.25;ctx.strokeStyle=C.silver;ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(player.x,player.y-4);ctx.lineTo(x1,y1);ctx.stroke();ctx.restore();
+  }});
+  // 命中判定：光束到点时才生效
+  add({t:-S.chargeMs,dur:1,draw(){}, onStart(){
+    enemies.forEach(e=>{
+      if(!e.alive)return;
+      if(distSeg(e.x,e.y,player.x,player.y,x1,y1)<e.r+8){ e.flash=180; }
+    });
+    const f=enemies.filter(e=>e.alive)
+      .sort((a,b)=>Math.hypot(a.x-player.x,a.y-player.y)-Math.hypot(b.x-player.x,b.y-player.y))[0];
+    if(f) f.stun=1000;
+  }});
+  const first=enemies.filter(e=>e.alive).sort((a,b)=>Math.hypot(a.x-player.x,a.y-player.y)-Math.hypot(b.x-player.x,b.y-player.y))[0];
+  // 月痕图腾
+  add({t:-S.chargeMs,dur:S.totemMs,draw(p){
+    if(p<0)return;
+    ctx.save();ctx.globalAlpha=(1-p)*.7;ctx.strokeStyle=C.silver;ctx.lineWidth=1.6;
+    const ang=p*1.6;
+    ctx.beginPath();ctx.arc(first?first.x:player.x,first?first.y:player.y,S.totemR,ang,ang+4.6);ctx.stroke();
+    ctx.restore();
+  }});
+}
+
+// ===== 7 圣辉审判：三道天降光刃 + 地面金环 + 治疗光环 =====
+function castJudgment(){
+  const S=SK.judgment;
+  const R=S.mainR;
+  for(let i=0;i<S.blades;i++){
+    const a=-Math.PI/2 + i*(Math.PI*2/3);
+    const bx=player.x+Math.cos(a)*R*0.62, by=player.y+Math.sin(a)*R*0.55;
+    const delay=i*S.bladeDelayMs;
+    // 光刃下落
+    add({t:-delay,dur:S.fallMs,draw(p){
+      if(p<0)return;
+      const y0=by-300, y1=by;
+      const y=y0+(y1-y0)*eoC(p);
+      ctx.save();
+      // 尾迹
+      const g=ctx.createLinearGradient(0,y-150,0,y);
+      g.addColorStop(0,'rgba(255,201,60,0)');
+      g.addColorStop(1,'rgba(255,201,60,0.55)');
+      ctx.fillStyle=g;ctx.fillRect(bx-2.5,y-150,5,150);
+      // 刀身
+      ctx.globalAlpha=.98;ctx.fillStyle=C.gold;
+      ctx.beginPath();
+      ctx.moveTo(bx-4.5,y-92);ctx.lineTo(bx+4.5,y-92);
+      ctx.lineTo(bx+1.6,y);ctx.lineTo(bx-1.6,y);ctx.closePath();ctx.fill();
+      // 高光
+      ctx.globalAlpha=.85;ctx.fillStyle='#FFF3C8';
+      ctx.fillRect(bx-1,y-88,2,84);
+      ctx.restore();
+    }});
+    // 落地炸环
+    add({t:-(delay+S.fallMs),dur:220,draw(p){
+      if(p<0)return;
+      ctx.save();ctx.translate(bx,by);ctx.scale(1,0.5);
+      ctx.globalAlpha=(1-p)*.95;ctx.strokeStyle=C.gold;ctx.lineWidth=2.5;
+      ctx.beginPath();ctx.arc(0,0,S.landR*eoC(p),0,6.2832);ctx.stroke();ctx.restore();
+    }});
+  }
+  // 主环
+  const allLanded=(S.blades-1)*S.bladeDelayMs+S.fallMs;
+  add({t:-allLanded,dur:S.mainMs+500,draw(p){
+    if(p<0)return;
+    const grow=Math.min(1,p/0.6);
+    const fade=p>0.6?1-(p-0.6)/0.4:1;
+    ctx.save();ctx.translate(player.x,player.y);ctx.scale(1,0.62);
+    ctx.globalAlpha=fade*.8;ctx.strokeStyle=C.gold;ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(0,0,R*eoC(grow),0,6.2832);ctx.stroke();ctx.restore();
+  }});
+  // 竖立旋转刀锋
+  add({t:-allLanded,dur:S.spinMs,draw(p){
+    if(p<0)return;
+    const ang=p*2.4, a0=1-p*.7;
+    ctx.save();ctx.translate(player.x,player.y-6);ctx.globalAlpha=a0*.85;ctx.fillStyle=C.gold;
+    for(let i=0;i<3;i++){
+      const a=ang+i*(Math.PI*2/3);
+      ctx.save();ctx.rotate(a);
+      ctx.beginPath();ctx.moveTo(26,0);ctx.lineTo(46,3.2);ctx.lineTo(46,-3.2);ctx.closePath();ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }});
+  // 治疗光环
+  add({t:-allLanded,dur:S.auraMs,draw(p){
+    if(p<0)return;
+    const br=0.35+0.25*(Math.sin(p*S.auraMs/420)+1)/2;
+    ctx.save();ctx.translate(player.x,player.y+player.r*.9);ctx.scale(1,0.6);
+    ctx.globalAlpha=br;ctx.strokeStyle=C.gold;ctx.lineWidth=1.6;
+    ctx.beginPath();ctx.arc(0,0,S.auraR,p*2.4,p*2.4+5.6);ctx.stroke();ctx.restore();
+  }});
+  add({t:-allLanded,dur:1,draw(){}, onStart(){
+    enemies.forEach(e=>{ if(e.alive&&Math.hypot(e.x-player.x,e.y-player.y)<=R) e.stun=2000; });
+  }});
+}
+
+// ===== CD / 就绪 =====
+function fire(k){
+  if(cd[k]>0)return;
+  cd[k]=MAX[k];
+  if(k==='lantern')castLantern();
+  if(k==='dash')castDash();
+  if(k==='requiem')castEcho();
+  if(k==='rage')castRage();
+  if(k==='revolver')castRevolver();
+  if(k==='snipe')castSnipe();
+  if(k==='judgment')castJudgment();
+  refreshUI();
+}
+function tickCd(dt){
+  Object.keys(cd).forEach(k=>{
+    if(cd[k]<=0)return;
+    cd[k]=Math.max(0,cd[k]-dt);
+    if(cd[k]===0){
+      const raging=player.raging>0;
+      add({t:0,dur:READY.ms,draw(p){
+        ctx.save();ctx.globalAlpha=(1-p)*READY.a;ctx.strokeStyle=C.gold;ctx.lineWidth=READY.width;
+        if(raging){ctx.beginPath();ctx.arc(player.x,player.y-4,20,-2.6,-0.5);ctx.stroke();}
+        else{
+          const r=READY.r0+(READY.r1-READY.r0)*eoC(p);
+          ctx.beginPath();ctx.arc(player.x,player.y+player.r*.9,r,0,6.2832);ctx.stroke();
+        }
+        ctx.restore();
+      }});
+      refreshUI();
+    }
+  });
+}
+
+// ===== 渲染 =====
+function drawGround(){
+  ctx.save();ctx.strokeStyle='#161a26';ctx.lineWidth=1;
+  for(let x=0;x<W;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+  for(let y=0;y<H;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+  ctx.restore();
+}
+function drawEnemies(dt){
+  enemies.forEach(e=>{
+    if(!e.alive)return;
+    if(e.stun>0)e.stun-=dt;
+    if(e.slow>0)e.slow-=dt;
+    if(e.mark>0)e.mark-=dt;
+    if(e.flash>0)e.flash-=dt;
+    ctx.save();
+    ctx.fillStyle=e.flash>0?'#E8F0FA':'#2A3142';
+    ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,6.2832);ctx.fill();
+    ctx.strokeStyle=e.stun>0?C.cyan:'#3C455C';ctx.lineWidth=e.stun>0?2:1.5;ctx.stroke();
+    if(e.stun>0){
+      const t=performance.now()/520;
+      ctx.fillStyle=C.cyan;ctx.globalAlpha=.9;
+      for(let i=0;i<3;i++){
+        const a=t+i*2.09, sx=e.x+Math.cos(a)*10, sy=e.y-e.r-9+Math.sin(a)*3;
+        ctx.beginPath();
+        for(let k=0;k<4;k++){const aa=k*1.5708;ctx.lineTo(sx+Math.cos(aa)*2.4,sy+Math.sin(aa)*2.4);}
+        ctx.closePath();ctx.fill();
+      }
+    }
+    ctx.restore();
+  });
+  ctx.globalAlpha=1;
+}
+function drawActors(){
+  ctx.save();
+  ctx.fillStyle='#3A3428';
+  ctx.beginPath();ctx.arc(companion.x,companion.y,companion.r,0,6.2832);ctx.fill();
+  ctx.strokeStyle=companion.glow>0?C.gold:'#4A4436';ctx.lineWidth=1.5;ctx.stroke();
+  ctx.restore();
+  ctx.save();
+  ctx.fillStyle=player.raging>0?'#3A2A2E':'#39415A';
+  ctx.beginPath();ctx.arc(player.x,player.y,player.r,0,6.2832);ctx.fill();
+  ctx.strokeStyle=player.raging>0?C.blood2:'#556080';ctx.lineWidth=2;ctx.stroke();
+  ctx.fillStyle=C.cyan;ctx.beginPath();ctx.arc(player.x+9,player.y-13,3.2,0,6.2832);ctx.fill();
+  ctx.restore();
+}
+
+function loop(now){
+  const dt=Math.min(now-lastT,50);lastT=now;
+  ctx.clearRect(0,0,W,H);
+  drawGround();
+  tickCd(dt);
+  if(player.raging>0)player.raging-=dt;
+  if(companion.glow>0)companion.glow-=dt;
+  for(let i=fx.length-1;i>=0;i--){
+    const o=fx[i];
+    const before=o.t;
+    o.t+=dt;
+    if(before<0&&o.t>=0&&o.onStart){o.onStart();o.onStart=null;}
+    const p=o.dur?Math.min(1,o.t/o.dur):1;
+    if(o.t>=0)o.draw(p);
+    if(o.t>=o.dur)fx.splice(i,1);
+  }
+  drawEnemies(dt);
+  drawActors();
+  requestAnimationFrame(loop);
+}
+
+// ===== UI =====
+const listEl=document.getElementById('list');
+const ITEMS=[
+  ['lantern','破旧提灯技','全屏眩晕 2s · 无半径',C.cyan,'1'],
+  ['dash','血影突袭','最密方向 200px · 走廊 120',C.silver,'2'],
+  ['requiem','誓约回响','全屏减速 3s · 回 20 HP',C.ash,'3'],
+  ['rage','血月狂化','6s · 倒数环',C.blood2,'4'],
+  ['revolver','圣徒左轮技','6 连射 · 圣痕十字',C.gold,'5'],
+  ['snipe','月痕狙击','1.2s 蓄力 · 贯穿全屏',C.silver,'6'],
+  ['judgment','圣辉审判','天降光刃 · 5s 治疗环',C.gold,'7'],
+];
+ITEMS.forEach(([k,name,sub,color,key])=>{
+  const b=document.createElement('button');
+  b.className='btn';
+  b.innerHTML=`<span class="dot" style="background:${color}"></span>
+    <span><b>${name}</b><br><span style="font-size:10px;color:#7C869B">${sub}</span></span>
+    <span class="cd" id="cd-${k}">READY</span><span class="cd">${key}</span>`;
+  b.onclick=()=>fire(k);
+  listEl.appendChild(b);
+});
+function refreshUI(){
+  Object.keys(cd).forEach(k=>{
+    const el=document.getElementById('cd-'+k);if(!el)return;
+    if(cd[k]>0){el.textContent=(cd[k]/1000).toFixed(1)+'s';el.className='cd';}
+    else{el.textContent='READY';el.className='cd ready';}
+  });
+}
+document.getElementById('allBtn').onclick=async()=>{
+  for(const k of ['lantern','rage','requiem','dash','revolver','snipe','judgment']){
+    cd[k]=0;fire(k);await new Promise(r=>setTimeout(r,k==='snipe'?1600:1000));
+  }
+};
+document.getElementById('resetBtn').onclick=()=>{fx.length=0;resetScene();Object.keys(cd).forEach(k=>cd[k]=0);refreshUI();};
+document.getElementById('killBtn').onclick=()=>killOne();
+addEventListener('keydown',e=>{
+  const m={'1':'lantern','2':'dash','3':'requiem','4':'rage',
+            '5':'revolver','6':'snipe','7':'judgment'}[e.key];
+  if(m){cd[m]=0;fire(m);}
+  if(e.key==='a'||e.key==='A')document.getElementById('allBtn').click();
+  if(e.key==='r'||e.key==='R')document.getElementById('resetBtn').click();
+  if(e.key==='k'||e.key==='K')killOne();
+});
+
+fit();resetScene();refreshUI();requestAnimationFrame(loop);
+addEventListener('resize',()=>{fit();resetScene();});
+</script>
+</body>
+</html>

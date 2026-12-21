@@ -113,3 +113,42 @@ Everything else identical: same plain near-black background, no floor, no scener
 
 素材：`characters/oathkeeper/review/20261104-oath/raw/ac-2026111902.png`
 定稿：`.../sets/summon-oathkeeper-attack-a.png`
+
+
+---
+
+## 8. 追加：让模型画出"巨兵器"的写法（2026-11-18）
+
+用在**手持重兵器**的技能帧上（加尔文·葬仪巨斧已验证）。
+
+### 8.1 问题
+
+只说 "a two-handed great axe" 时，模型会画成**中号单刃斧**，体积不够。加尔文的 140 高、160 画布下看起来像手斧。
+
+### 8.2 有效的三句话
+
+```
+THE WEAPON, and it must DOMINATE the frame: a two-handed burial great axe far larger than a hand axe.
+The haft is nearly as long as he is tall ... the head is enormous, its single blade as tall as his torso and as wide as his head.
+The blade must NEVER point up at the sky: it faces OUTWARD or DOWN. Do not shrink the weapon.
+```
+
+要点：
+1. **用身体做尺**（"柄有他那么高""刃有他躯干那么高"），比给数字有效
+2. **明确禁止缩小**（`Do not shrink the weapon`）
+3. **限定刃的朝向**（`NEVER point up`），否则举起来的姿势一定刃朝天
+
+### 8.3 姿势语言也要换
+
+狂化 / 自增益 **不能用"蓄力挥砍"的语言**（举过头顶、后仰、双手紧握 = 像要往前砸）。
+改用**扛、立、低持**三种"带在身上"的持法，兵器才装得进画布、刃才朝外或朝下。
+
+### 8.4 尺寸上限（160 画布）
+
+| 项 | 上限 |
+|---|---|
+| 兵器总长 | **≤130**（人物高 140） |
+| 头部（刃展） | **≥28**，否则读成手斧 |
+| 刃朝向 | 外 / 下，**绝不朝天** |
+
+超出这个尺寸就只能靠**单独出兵器 + 代码合成**（见 `galvan-skill-a-pose-plan-v1.md`），代价是手部接触生硬。

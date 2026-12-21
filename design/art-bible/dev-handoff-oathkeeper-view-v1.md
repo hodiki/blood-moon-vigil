@@ -3,6 +3,7 @@
 > 2026-11-06 · 交主程
 > **现状：游戏里根本看不见守誓者。** 美术已就绪，缺的是"把他画出来"这一段代码。
 > 美术侧另见 `ta-handoff-192-oathkeeper-v1.md`（那份只管图）
+> **归档状态（2026-12-21）**：本单「看不见守誓者」与 §8 待补墓碑是 11-06 时点。其后 192 守誓者与墓碑渲染已接线入图集（`db0e13a`、`7b0ed11`）；下文补记 §8 的事后状态保留原始交付说明。
 
 ---
 
@@ -34,6 +35,7 @@ xw_bell: ['summon-oathkeeper', 'summon-oathkeeper-v', 'summon-oathkeeper-tombsto
 | `summon-oathkeeper` / `-v` | 立姿（`-v` 与主帧同图，预留呼吸槽） |
 | `summon-oathkeeper-walk-a..d` | 移动 4 帧，循环序 **a→b→c→d** |
 | `summon-oathkeeper-attack-a` | 攻击**单帧**（含拖影） |
+| `summon-oathkeeper-tombstone` | 墓碑/倒地（跪姿，已压暗） |
 
 > 192 是美术圣经锁定的画布（「必须比她高」，她 128）。**世界内沿用玩家的 scale**，自然就是她的 1.5 倍，不要另调。
 
@@ -54,7 +56,7 @@ xw_bell: ['summon-oathkeeper', 'summon-oathkeeper-v', 'summon-oathkeeper-tombsto
 | `phase` | 表现 |
 |---|---|
 | `companion` | 显示；静止播 idle，移动播 walk |
-| `tombstone` | 显示墓碑帧（**本批未提供 192 墓碑图**，可先沿用旧图或暂时隐藏） |
+| `tombstone` | 显示 `summon-oathkeeper-tombstone`（**2026-11-18 已补**，192×192、脚底 191、内容高 130） |
 | `gone` | 隐藏 |
 
 ### 3.3 三态动画
@@ -125,5 +127,5 @@ xw_bell: ['summon-oathkeeper', 'summon-oathkeeper-v', 'summon-oathkeeper-tombsto
 
 ## 8. 明确还缺的（不在本次范围）
 
-- **192 墓碑帧**：旧的是 48px 跪姿，未重画
+- ~~192 墓碑帧~~ → **2026-11-18 已补**，见 `sets/summon-oathkeeper-tombstone.png`
 - 若实测认为 4 帧踏步不够，可补到 6 帧，届时循环顺序与帧时长要一起改
