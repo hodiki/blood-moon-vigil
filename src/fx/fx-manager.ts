@@ -19,6 +19,28 @@ import { WEAPONS, FX, type EnemyKindId } from '@/config/balance';
 import { hexToRgbInt } from '@/utils/math';
 import { DEATH_BURST, FX_COLORS, pickFxAtlas, type ParticleFrameName } from '@/fx/fx-spec';
 import { sceneHasFrame } from '@/fx/external-atlas';
+import {
+  clamp01,
+  dazeAlpha,
+  dazeRingCenterY,
+  dazeRingRadius,
+  dazeStarAngle,
+  dazeStride,
+  edgeFlashAlpha,
+  lanternAmmoRingRadius,
+  lanternCoreAlpha,
+  lanternWaveAlpha,
+  lanternWaveRadius,
+  lanternWaveWidth,
+  orbVelocityTo,
+  rageBurstAlpha,
+  rageBurstRadius,
+  rageEllipse,
+  rageInnerRadius,
+} from '@/fx/skill-fx-math';
+
+const LANTERN_FX = FX.SKILL_FX_LANTERN;
+const RAGE_FX = FX.SKILL_FX_RAGE;
 
 /** 最小池接口（ArcadePoolLike<Missile>/<Gem> 结构性满足） */
 export interface FxPoolLike<T> {
@@ -34,6 +56,30 @@ export interface FxPosLike {
 /** 环绕球尾迹源（OrbitWeapon 结构性满足：遍历可见球体位置） */
 export interface OrbitTrailSource {
   eachOrbPosition(fn: (x: number, y: number) => void): void;
+}
+
+/**
+ * 星眩绘制目标（敌 sprite 结构性满足；只读，**绝不写**）。
+ * 只用 x/y/显示尺寸，所以任何带这三项的 sprite 都能进星眩层。
+ */
+export interface LanternDazeTarget {
+  readonly x: number;
+  readonly y: number;
+  readonly displayWidth: number;
+  readonly displayHeight: number;
+}
+
+/**
+ * 星眩数据源（**由调用方决定「谁被定住了」**，FX 层不碰状态语义）。
+ *
+ * 为什么是这个形状而不是「把 enemy 池交给 FxManager」：
+ * 星眩是**状态反馈**，它必须与「真的眩晕了」一一对应（Boss 免疫 / 精英抗性削减后已醒的敌
+ * 不该挂星）。谁能判定眩晕、眩晕抗性怎么算，是 `combat/status` 的知识；
+ * 交在桥接层（derivative-cast-bridge）过滤，FX 只拿到「该画的那批」，
+ * 于是 fx 模块对 status-engine 零依赖，星眩也**永不参与判定**。
+ */
+export interface LanternDazeSource {
+  eachDazed(fn: (target: LanternDazeTarget) => void): void;
 }
 
 /** 粒子实体（Image + 运动字段；字段挂在对象上避免每帧 Map 查找） */
@@ -55,6 +101,53 @@ interface SkillRingImg extends Phaser.GameObjects.Image {
 
 function pickColor(colors: readonly string[]): string {
   return colors[Math.floor(Math.random() * colors.length)] ?? colors[0] ?? '#FFFFFF';
+}
+
+/**
+ * 屏边泛光的「人造内缘」：Graphics 没有渐变填充，用 N 条自外向内递减透明度的带子
+ * 近似软边（1 条会读成生硬的矩形描边）。3 条 = 最外 1/3 满亮，向内两档降亮。
+ */
+const EDGE_BANDS = 3;
+const EDGE_BAND_ALPHA = [1, 0.55, 0.28] as const;
+
+/** 击杀吸回血珠：起点抖动半径 px / 血珠尺寸 px（视觉参数，单次 4 颗在预算内） */
+const ORB_SPREAD_PX = 10;
+const ORB_SIZE_PX = 3;
+
+/** 星眩视口裁剪：目标（含星环外扩 margin）是否落在相机世界视口内 */
+function inDazeView(e: LanternDazeTarget, view: Phaser.Geom.Rectangle, margin: number): boolean {
+  return (
+    e.x >= view.x - margin && e.x <= view.right + margin && e.y >= view.y - margin && e.y <= view.bottom + margin
+  );
+}
+
+/**
+ * 画一颗四角星（8 顶点、1 条闭合路径、1 次 fill）。
+ *
+ * 为什么不用 `fillCircle`：Graphics 的圆要 ~32 段折线（`fillCircle` 内部按半径分段），
+ * 128 敌 × 3 颗 = 384 个圆 ≈ 12k 顶点；四角星固定 8 顶点 → 3k，而且**更像「闪」**。
+ * 为什么不用 `fillPoints(points[])`：那要每颗星分配 8 个 {x,y} 对象，
+ * 热路径（0.5s × 60fps）会持续产生垃圾；`moveTo/lineTo + fillPath` 是零分配的。
+ */
+function fillStarPath(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  angle: number,
+  outerR: number,
+): void {
+  const innerR = outerR * LANTERN_FX.dazeStarInner;
+  g.beginPath();
+  for (let k = 0; k < 8; k += 1) {
+    const rad = k % 2 === 0 ? outerR : innerR;
+    const a = angle + (k * Math.PI) / 4; // 每 45° 一个顶点，外/内交替 → 四角星
+    const px = cx + Math.cos(a) * rad;
+    const py = cy + Math.sin(a) * rad;
+    if (k === 0) g.moveTo(px, py);
+    else g.lineTo(px, py);
+  }
+  g.closePath();
+  g.fillPath();
 }
 
 export class FxManager {
@@ -81,6 +174,27 @@ export class FxManager {
   private orbitHitThrottleUntil = 0;
   /** TASK-36 蓄力脉冲呼吸相位（rad） */
   private chargePulsePhase = 0;
+
+  // ── 技能特效 v3 第 1 批（dev-handoff-skill-fx-v1 §2 / §5）──────────────────
+  /** 提灯：灯芯爆点 + 通屏波 + 弹巢金环（世界空间，一次绘制一张 Graphics = 1 draw call） */
+  private readonly lanternGfx: Phaser.GameObjects.Graphics;
+  /** 屏边泛光 / 白边过曝（**屏幕空间** scrollFactor 0；GRAPHICS 无渐变，用递减带叠出内缘） */
+  private readonly screenEdgeGfx: Phaser.GameObjects.Graphics;
+  /** 狂化：贴地倒数环（外圈固定 + 内圈收缩 + 开场爆发环） */
+  private readonly rageGfx: Phaser.GameObjects.Graphics;
+  /** 提灯时间轴 ms（<0 = 未在播） */
+  private lanternT = -1;
+  private lanternX = 0;
+  private lanternY = 0;
+  private lanternMaxR = 0;
+  /** 星眩数据源（提灯施放时注入；0.5s 窗口结束或 clearAll 时置 null） */
+  private lanternDaze: LanternDazeSource | null = null;
+  /** 屏幕边缘闪光队列（冷青泛光 + 纸白过曝可叠加；≤2 条） */
+  private readonly edgeFlashes: { t: number; peak: number; ms: number; color: string }[] = [];
+  /** 狂化倒数环状态（由行为层每帧 rageAura 刷新；null = 无环） */
+  private rage: { x: number; y: number; remainPct: number; ageMs: number } | null = null;
+  /** 狂化结束淡出计时 ms（<0 = 未在淡出） */
+  private rageFadeT = -1;
 
   constructor(scene: Phaser.Scene, cfg: RuntimeConfig) {
     this.scene = scene;
@@ -145,6 +259,14 @@ export class FxManager {
       .setTint(hexToRgbInt(FX_COLORS.upgradeGold))
       .setVisible(false);
 
+    // 技能特效 v3：贴地环/通屏波走 Graphics（几何 + 无新帧，交付单 §1 载体口径）。
+    // depth 83/84：玩家是 100 → 环压在角色**下面**（脚下），不会盖住剪影。
+    this.rageGfx = scene.add.graphics().setDepth(83).setVisible(false);
+    this.lanternGfx = scene.add.graphics().setDepth(84).setVisible(false);
+    // 屏边泛光必须**不随相机滚动**：scrollFactor 0 + 高 depth（暗角渐晕 800 之上），
+    // 否则波推出去时「屏边」会跟着镜头跑。
+    this.screenEdgeGfx = scene.add.graphics().setScrollFactor(0).setDepth(802).setVisible(false);
+
     // 血月天幕（屏幕空间常驻；桌面 230 / 移动 150）。
     // NV-PLAYER-UI W-B6 占位：玩家反馈「血月像个大红球、辨识度不足」——
     // 正式血月美术交付前，程序纹理细化（drawBloodMoon）+ 上浮放大（0.16 → 0.12）兜底。
@@ -192,6 +314,48 @@ export class FxManager {
       img.setDisplaySize(size, size);
       img.setAlpha(img.ringAlpha * (1 - t));
     }
+    this.stepLantern(dt);
+    this.stepScreenEdge(dt);
+    this.stepRageFade(dt);
+  }
+
+  /** 提灯时间轴推进（灯芯 0.12s / 通屏波 0.52s / 弹巢环 0.3s / 星眩 0.5s，全部走完即停） */
+  private stepLantern(dt: number): void {
+    if (this.lanternT < 0) return;
+    this.lanternT += dt * 1000;
+    const life = Math.max(LANTERN_FX.waveMs, LANTERN_FX.coreMs, LANTERN_FX.ammoRingMs, LANTERN_FX.dazeMs);
+    if (this.lanternT > life) {
+      this.lanternT = -1;
+      this.lanternDaze = null; // 星眩随通屏波同批收口（否则残留数据源会一直被每帧遍历）
+      this.lanternGfx.clear().setVisible(false);
+      return;
+    }
+    this.drawLantern();
+  }
+
+  /** 屏幕边缘闪光推进（冷青泛光 560ms + 纸白过曝 180ms 可同时存在） */
+  private stepScreenEdge(dt: number): void {
+    if (this.edgeFlashes.length === 0) return;
+    for (const e of this.edgeFlashes) e.t += dt * 1000;
+    for (let i = this.edgeFlashes.length - 1; i >= 0; i -= 1) {
+      const e = this.edgeFlashes[i]!;
+      if (e.t >= e.ms) this.edgeFlashes.splice(i, 1);
+    }
+    this.drawScreenEdge();
+  }
+
+  /** 狂化结束淡出（0.2s；环与描边同步散，收完清图不留残影） */
+  private stepRageFade(dt: number): void {
+    if (this.rageFadeT < 0) return;
+    this.rageFadeT += dt * 1000;
+    const k = 1 - clamp01(this.rageFadeT / RAGE_FX.outlineMs);
+    if (k <= 0) {
+      this.rage = null;
+      this.rageFadeT = -1;
+      this.rageGfx.clear().setVisible(false);
+      return;
+    }
+    this.drawRage(k);
   }
 
   /**
@@ -338,11 +502,41 @@ export class FxManager {
     this.emitRing('p-circle', x, y, [FX_COLORS.shockwave], count, radius, FX.RIPPLE_SPEED, FX.RIPPLE_SIZE, 0.5);
   }
 
-  /** M1b 主动技「提灯闪耀」：冷青扩散环 + 纸白核心闪（20s CD 稀有触发；纯粒子，不新增 draw call） */
+  /** 圣物占位闪光（局部粒子环，半径由 relic-field-runner 传入 260）；精致化归 B6 表现批，勿与技能通屏波混改。 */
   lanternFlash(x: number, y: number, radius: number): void {
     if (!this.cfg.fxBursts) return;
     this.emitRing('p-ring', x, y, [FX_COLORS.lanternFlash], 14, radius, 60, 3, 0.5);
     this.emitBurst('p-circle', x, y, [FX_COLORS.lanternFlashCore, FX_COLORS.lanternFlash], 10, 90, 2.5, 0.4);
+  }
+
+  /**
+   * 技能特效 v3 · 仅 dv_lantern_flash 使用（交付单 §2）—— 通屏圣光四层：
+   * ① 灯芯爆点（12px 冷青实心，0→满→消 0.12s）
+   * ② 通屏波（屏幕平面正圆，半径 0 → **屏外值**，520ms，线宽 8→1）
+   * ③ 屏边泛光（四边内侧 46px 冷青，0→0.35→0，560ms）
+   * ④ 弹巢补满（腰部金环 30→14 收拢，0.3s）
+   * ⑤ **星眩**（每敌头顶 3 颗冷青小星，0.5s；主理人 2026-11-30 批准补回）
+   *
+   * 为什么不让它继续用粒子小环：该技能**没有距离判定**（`castLanternFlash` 遍历全体敌，
+   * `derivative-skills.ts:130`），表现必须读作「整屏被洗过」。半径由调用方传屏外值
+   * （`lanternWaveMaxRadius(屏宽,屏高)`），**不再读 `xw_lantern.params.radius`** ——
+   * 那是提灯武器自身的常驻光环，借来画技能会害玩家以为站在 90px 外安全（audit §2.1 P0）。
+   *
+   * 与 `lanternFlash`（圣物/旧调用，粒子小环）分列：`relic-field-runner.ts:86` 仍在用
+   * 半径 260 的粒子环，改写它等于顺带把圣物改成通屏波（越界改动）。
+   *
+   * @param daze 星眩数据源（可选）。**复用本函数那张 `lanternGfx` 绘制 → draw call 增量 0**；
+   *             不传则完全不影响既有四层（圣物/旧路径行为不变）。
+   */
+  lanternSkillFlash(x: number, y: number, maxRadius: number, daze?: LanternDazeSource): void {
+    this.lanternX = x;
+    this.lanternY = y;
+    this.lanternMaxR = Math.max(0, maxRadius);
+    this.lanternT = 0;
+    this.lanternDaze = daze ?? null;
+    this.drawLantern();
+    // 屏边泛光（冷青）：与通屏波同帧起算，560ms 略长于 520ms 波 → 波出画框后还留一层余韵
+    this.pushEdgeFlash(LANTERN_FX.vignetteAlpha, LANTERN_FX.vignetteMs, FX_COLORS.lanternFlash);
   }
 
   /** 可选 skill-ring-* 扩散叠层（缺帧 no-op；不占用粒子池） */
@@ -365,9 +559,16 @@ export class FxManager {
     img.setActive(true).setVisible(true);
   }
 
-  /** 提灯闪耀最大半径白闪（与 lanternFlash 成对；asset-spec §3.2 T1） */
-  lanternEdgeFlash(x: number, y: number, radius: number): void {
-    this.shockwaveEdgeFlash(x, y, radius);
+  /**
+   * 提灯白边过曝（与 `lanternSkillFlash` 成对；交付单 §2「屏边泛光」+ audit §4.1「白边过曝」）。
+   * 屏幕四边内侧纸白瞬闪 180ms（`FX.SHOCKWAVE_EDGE_FLASH_LIFE`，沿用既有白闪时长口径）。
+   *
+   * 半径参数**不再参与绘制**：屏边泛光是屏幕空间固定内缩 46px，与角色位置无关；
+   * 参数保留是为了让调用方继续按「屏外值」传半径（交付单 §2 改法），未来若改回
+   * 世界空间环可直接复用同一签名，不必再改派发点。
+   */
+  lanternEdgeFlash(_x: number, _y: number, _radius: number): void {
+    this.pushEdgeFlash(1, FX.SHOCKWAVE_EDGE_FLASH_LIFE * 1000, FX_COLORS.paper);
   }
 
   /**
@@ -451,6 +652,47 @@ export class FxManager {
     this.emitRing('p-circle', x, y, [FX_COLORS.paper], FX.SHOCKWAVE_EDGE_FLASH_COUNT, radius, 20, 3, FX.SHOCKWAVE_EDGE_FLASH_LIFE);
   }
 
+  // ────────────────── 技能特效 v3 · 血月狂化倒数环（交付单 §5） ──────────────────
+
+  /**
+   * 狂化倒数环（**由行为层每帧驱动**，不是一次性爆发）。
+   *
+   * @param remainPct 剩余比例 = (rageUntil − now) / 6000，钳 [0,1]
+   *                  （击杀延长会让剩余短暂 > 6000 → 必须钳，否则内圈比外圈还大）
+   * @param ageMs     已生效毫秒 = 6000 − 剩余，只用于驱动开场 0→100→72 爆发
+   *
+   * 它**不是判定范围**（本技能已无接触光环），而是「状态还剩几秒」的**计时器**：
+   * 外圈固定 = 状态存在；内圈线性缩到 0 = 结束。玩家不看 HUD 也能读秒
+   * —— 这是交付单 §9 盲测的硬指标，故内圈必须线性（任何缓动都会让读秒失真）。
+   */
+  rageAura(x: number, y: number, remainPct: number, ageMs: number): void {
+    this.rage = { x, y, remainPct: clamp01(remainPct), ageMs: Math.max(0, ageMs) };
+    this.rageFadeT = -1;
+    this.drawRage(1);
+  }
+
+  /** 狂化结束：0.2s 淡出并清图（交付单 §5「结束 0.2s 淡出」；不留残影） */
+  rageAuraEnd(): void {
+    if (!this.rage) return;
+    this.rageFadeT = 0;
+  }
+
+  /**
+   * 狂化击杀吸回：4 颗血珠从尸体飞向玩家，0.35s（交付单 §5）。
+   * 速度用 `orbVelocityTo` 精确到点 —— 与「狂化期每击杀回 1 HP」同一节奏，
+   * 缓动会读成「飘」，匀速才读成「被吸走」。
+   */
+  rageKillOrbs(fromX: number, fromY: number, toX: number, toY: number): void {
+    if (!this.cfg.fxBursts) return;
+    for (let i = 0; i < RAGE_FX.orbs; i += 1) {
+      // 起点小抖动：4 颗完全重合会读成 1 颗粗点，抖动后才看得出是「4 颗」
+      const sx = fromX + (Math.random() - 0.5) * ORB_SPREAD_PX;
+      const sy = fromY + (Math.random() - 0.5) * ORB_SPREAD_PX;
+      const v = orbVelocityTo(sx, sy, toX, toY);
+      this.spawnParticle('p-circle', sx, sy, FX_COLORS.rageBeast, v.vx, v.vy, ORB_SIZE_PX, RAGE_FX.orbMs / 1000);
+    }
+  }
+
   /** TASK-36 蓄力脉冲提示：冲击波冷却最后 2s 玩家周围 60px 脉冲环（正弦呼吸，低透明；随 fxTrails） */
   tickShockwaveCharge(player: FxPosLike, secondsUntilReady: number, dt: number): void {
     if (!this.cfg.fxTrails) {
@@ -482,9 +724,171 @@ export class FxManager {
     for (const img of this.skillRings) {
       img.setActive(false).setVisible(false);
     }
+    // 技能特效 v3：几何层（提灯通屏波 / 屏边泛光 / 狂化倒数环）一并收口，
+    // 否则终局瞬间会留下一圈停住的倒数环（场景切走后 Graphics 仍在显示列表里）
+    this.lanternT = -1;
+    this.lanternDaze = null;
+    this.lanternGfx.clear().setVisible(false);
+    this.edgeFlashes.length = 0;
+    this.screenEdgeGfx.clear().setVisible(false);
+    this.rage = null;
+    this.rageFadeT = -1;
+    this.rageGfx.clear().setVisible(false);
   }
 
   // —— 内部发射 ——
+
+  /** 提灯四层重绘（灯芯 / 通屏波 / 弹巢环；每帧一次 clear+redraw，1 draw call） */
+  private drawLantern(): void {
+    const g = this.lanternGfx;
+    const t = this.lanternT;
+    const x = this.lanternX;
+    const y = this.lanternY;
+    g.clear().setVisible(true);
+
+    // ① 灯芯爆点：0→满→消 0.12s（读数：「灯炸了一下」）
+    const coreA = lanternCoreAlpha(t);
+    if (coreA > 0) {
+      g.fillStyle(hexToRgbInt(FX_COLORS.lanternFlash), coreA);
+      g.fillCircle(x, y, LANTERN_FX.coreR);
+    }
+
+    // ② 通屏波：**屏幕平面正圆**（不压扁）—— 与誓约的贴地椭圆是两者最主要的识别差异
+    //    （audit §9.3：提灯「光冲进来」，誓约「声音从脚下推出去」，不得改成椭圆）
+    const waveA = lanternWaveAlpha(t);
+    if (waveA > 0) {
+      const r = lanternWaveRadius(t, this.lanternMaxR);
+      if (r > 0) {
+        g.lineStyle(lanternWaveWidth(t), hexToRgbInt(FX_COLORS.lanternFlash), waveA);
+        g.strokeCircle(x, y, r);
+      }
+    }
+
+    // ④ 弹巢补满：腰部金环 30→14 收拢 0.3s（金 = 弹巢/奖励语义，与冷青的「圣光」分色）
+    if (t <= LANTERN_FX.ammoRingMs) {
+      const ammoA = 1 - clamp01(t / LANTERN_FX.ammoRingMs);
+      g.lineStyle(LANTERN_FX.ammoRingWidth, hexToRgbInt(FX_COLORS.upgradeGold), ammoA);
+      g.strokeCircle(x, y + LANTERN_FX.ammoRingOffsetY, lanternAmmoRingRadius(t));
+    }
+
+    // ⑤ 星眩：**复用本张 Graphics**（draw call 增量 0），批量画每敌头顶的 3 颗冷青小星
+    this.drawLanternDaze(g, t);
+  }
+
+  /**
+   * 星眩批量绘制（每敌头顶 3 颗冷青四角星，0.5s）。
+   *
+   * 三件必须写清的事：
+   * 1. **为什么用 Graphics 而不是每敌一个 sprite/粒子**：RV-C1（`enemy.ts`）—— 400 个描边 pass
+   *    就是 400 次额外 pass，直接爆 ≤8 draw call 预算。本层是 1 张 Graphics（复用提灯那张，
+   *    增量甚至为 0），每颗星是 1 条 8 顶点路径（不是 fillCircle —— 圆要 ~32 段，8 倍开销）。
+   * 2. **为什么先数一遍可见数**：抽样步长 stride 依赖总数（`dazeStride`），
+   *    两遍都只读、零分配；在 400 敌最坏情况下也只多 400 次比较。
+   * 3. **为什么可以裁剪**：屏幕外的敌就算画了也看不见，纯浪费顶点 → 用相机 `worldView`
+   *    （+ 星环外扩 margin）先剔掉。相机世界视口尚未初始化（宽高 0）时不裁剪，宁多画不空画。
+   */
+  private drawLanternDaze(g: Phaser.GameObjects.Graphics, t: number): void {
+    const src = this.lanternDaze;
+    if (!src) return;
+    if (t > LANTERN_FX.dazeMs) return;
+    const alpha = dazeAlpha(t);
+    if (alpha <= 0.004) return;
+
+    const view = this.scene.cameras?.main?.worldView;
+    const cull = view !== undefined && view.width > 0 && view.height > 0;
+    const margin = LANTERN_FX.dazeRingPad * 2 + LANTERN_FX.dazeStarSize * 2 + LANTERN_FX.dazeHeadPad;
+    const cap = this.cfg.isMobile ? LANTERN_FX.dazeCapMobile : LANTERN_FX.dazeCapDesktop;
+
+    let visible = 0;
+    src.eachDazed((e) => {
+      if (!cull || inDazeView(e, view, margin)) visible += 1;
+    });
+    if (visible === 0) return;
+
+    const stride = dazeStride(visible, cap);
+    const tint = hexToRgbInt(FX_COLORS.lanternFlash); // 冷青（= 提灯语义色）
+    g.fillStyle(tint, alpha);
+    let seen = 0;
+    src.eachDazed((e) => {
+      if (cull && !inDazeView(e, view, margin)) return;
+      const draw = seen % stride === 0;
+      seen += 1;
+      if (!draw) return;
+      const cy = dazeRingCenterY(e.y, e.displayHeight);
+      const r = dazeRingRadius(e.displayWidth);
+      for (let k = 0; k < LANTERN_FX.dazeStars; k += 1) {
+        const a = dazeStarAngle(k, LANTERN_FX.dazeStars, t);
+        fillStarPath(g, e.x + Math.cos(a) * r, cy + Math.sin(a) * r, a, LANTERN_FX.dazeStarSize);
+      }
+    });
+  }
+
+  /** 压入一条屏幕边缘闪光（冷青泛光 / 纸白过曝可同时存在 → 最多 2 条） */
+  private pushEdgeFlash(peak: number, ms: number, color: string): void {
+    if (this.edgeFlashes.length >= 2) this.edgeFlashes.shift();
+    this.edgeFlashes.push({ t: 0, peak, ms, color });
+    this.drawScreenEdge();
+  }
+
+  /** 屏边泛光重绘：四边内侧各 EDGE_BANDS 条递减带（屏幕空间，与角色位置无关） */
+  private drawScreenEdge(): void {
+    const g = this.screenEdgeGfx;
+    g.clear();
+    if (this.edgeFlashes.length === 0) {
+      g.setVisible(false);
+      return;
+    }
+    g.setVisible(true);
+    const w = this.cfg.designWidth;
+    const h = this.cfg.designHeight;
+    const bandW = LANTERN_FX.vignetteInset / EDGE_BANDS;
+    for (const e of this.edgeFlashes) {
+      const a = edgeFlashAlpha(e.t, e.ms, e.peak); // 0 → peak → 0
+      if (a <= 0.004) continue;
+      const tint = hexToRgbInt(e.color);
+      for (let i = 0; i < EDGE_BANDS; i += 1) {
+        const bandA = a * EDGE_BAND_ALPHA[i]!;
+        const d = bandW * i; // 自屏幕边缘向内的第 i 条带
+        g.fillStyle(tint, bandA);
+        g.fillRect(0, d, w, bandW); // 上
+        g.fillRect(0, h - d - bandW, w, bandW); // 下
+        g.fillRect(d, 0, bandW, h); // 左
+        g.fillRect(w - d - bandW, 0, bandW, h); // 右
+      }
+    }
+  }
+
+  /** 狂化环重绘（alphaMul < 1 = 结束淡出中） */
+  private drawRage(alphaMul: number): void {
+    const r = this.rage;
+    if (!r) return;
+    const g = this.rageGfx;
+    g.clear().setVisible(true);
+    const darkRed = hexToRgbInt(FX_COLORS.rageBeast); // 暗红 token（PALETTE.enemyZombie）
+    const bright = hexToRgbInt(RAGE_FX.innerStrokeColor); // #E06A4E（交付单 §5 直接指定）
+
+    // 外圈固定半径 72（纵压 0.45）：表示「状态存在」
+    const outer = rageEllipse(RAGE_FX.ringR);
+    g.lineStyle(RAGE_FX.outerWidth, darkRed, RAGE_FX.outerAlpha * alphaMul);
+    g.strokeEllipse(r.x, r.y, outer.rx * 2, outer.ry * 2);
+
+    // 内圈：72 → 0 线性走完 6s（填充 α0.30 + 亮描边 2.6）
+    const innerR = rageInnerRadius(r.remainPct);
+    if (innerR > 0.5) {
+      const inner = rageEllipse(innerR);
+      g.fillStyle(darkRed, RAGE_FX.innerFillAlpha * alphaMul);
+      g.fillEllipse(r.x, r.y, inner.rx * 2, inner.ry * 2);
+      g.lineStyle(RAGE_FX.innerStrokeWidth, bright, alphaMul);
+      g.strokeEllipse(r.x, r.y, inner.rx * 2, inner.ry * 2);
+    }
+
+    // 开场爆发环 0→100→72（0.3s）：收束完成时正好落在外圈上，衔接不跳变
+    if (r.ageMs < RAGE_FX.burstMs) {
+      const burst = rageEllipse(rageBurstRadius(r.ageMs));
+      g.lineStyle(RAGE_FX.innerStrokeWidth, bright, rageBurstAlpha(r.ageMs) * alphaMul);
+      g.strokeEllipse(r.x, r.y, burst.rx * 2, burst.ry * 2);
+    }
+  }
 
   /** 随机方向爆发（每颗粒子独立角度/速度/颜色） */
   private emitBurst(

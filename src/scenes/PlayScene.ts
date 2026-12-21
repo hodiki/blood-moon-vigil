@@ -404,6 +404,8 @@ export class PlayScene extends Phaser.Scene {
       fx: () => this.fx,
       heroId: () => this.heroId,
       mapSize: () => MAP_CONFIGS[this.mapId],
+      // 技能特效 v3 §2：提灯通屏波按「一屏」取半径 → 视口设计尺寸（非地图 3000）
+      screenSize: () => ({ width: this.scale.width, height: this.scale.height }),
       weaponSystem: () => this.weaponSystem,
       oathkeeper: () => this.oathkeeper,
       ownedWeaponIds: () => this.ownedWeaponIds,
@@ -973,6 +975,9 @@ export class PlayScene extends Phaser.Scene {
     this.player.stats.setRageBonus(0);
     this.player.stats.rageSpeedPct = 0;
     this.player.setCombatRageMult(1);
+    // 技能特效 v3 §5：狂化身体描边同帧收掉（否则结算页背景上角色仍带暗红光晕；
+    // 环/波/边光已由上面 clearAll 统一清空）
+    this.player.setRageOutline(false);
     // M3 真机埋点：局终汇入经验拾取总量（xpGainedPerRun；XpManager 为唯一经验入口，须在 finish 快照前）
     this.stats.recordXpGained(this.xp.xpGained);
     const result = this.stats.finish(victory, this.spawner.elapsedSeconds);

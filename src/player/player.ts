@@ -13,6 +13,8 @@ import Phaser from 'phaser';
 import { PLAYER, DEATH_SHIELD, type HeroConfig, type MapId } from '@/config/balance';
 import { MAP_CONFIGS } from '@/config/balance';
 import { visualFrameForContent } from '@/config/frame-registry';
+import { FX } from '@/config/balance';
+import { FX_COLORS } from '@/fx/fx-spec';
 import {
   applyCombatDisplayScale,
   groundAnchorBodyOffset,
@@ -23,7 +25,7 @@ import { resolveCharacterFrame } from '@/fx/external-atlas';
 import { PlayerStats } from '@/player/player-stats';
 import { isInvulnerable, applyDamage, extendInvulnerabilityUntil } from '@/combat/damage';
 import { GameEvents, GameEvent } from '@/core/events';
-import { clampToWorld, type Vec2 } from '@/utils/math';
+import { clampToWorld, hexToRgbInt, type Vec2 } from '@/utils/math';
 import { SkillPoseClock, type SkillPosePhase, type SkillPosePlay } from '@/fx/skill-pose';
 
 export class Player extends Phaser.Physics.Arcade.Sprite {
@@ -41,6 +43,11 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   private weaponStance: SkillPosePhase | null = null;
   /** 狂化体型乘区。落地缩放 = 此值 × combatDisplayScale(当前帧宽)。 */
   combatRageMult = 1;
+  /**
+   * 狂化身体描边（WebGL preFX 光晕控制器；null = 未挂）。
+   * Canvas 渲染器下 preFX 为 null → 描边降级为 no-op（见 setRageOutline）。
+   */
+  private rageOutline: Phaser.FX.Glow | null = null;
 
   constructor(scene: Phaser.Scene, x: number, y: number, hero?: HeroConfig, mapId: MapId = 'map_graveyard') {
     const visual = resolveCharacterFrame(scene, visualFrameForContent(hero?.id ?? 'hero_edmund'));
@@ -175,5 +182,40 @@ export class Player extends Phaser.Physics.Arcade.Sprite {
   setCombatRageMult(mult: number): void {
     this.combatRageMult = mult;
     applyCombatDisplayScale(this, this.combatRageMult);
+  }
+
+  /**
+   * 技能特效 v3 §5「身体描边 1px 暗红，结束 0.2s 淡出」。
+   *
+   * 实现取舍：本仓**没有**可复用的狂化 tint（`setTint` 是整张图乘色 = 整体染红，
+   * 与「1px 描边」不是一回事，且会与受击闪白混读）。故走 WebGL `preFX` 描边光晕：
+   * 沿剪影外缘描一圈，强度降到 1.5 时读作 1px 细边，不动贴图本体颜色。
+   *
+   * 降级：Canvas 渲染器下 `preFX` 恒为 null（Phaser 只在 WebGL 建 FX 管线）→ 本方法 no-op，
+   * 狂化仍有体型 ×1.1 + 脚下倒数环可读，不影响交付单 §9 的「看得出还剩几秒」。
+   *
+   * 淡出用 `outlineMs`(200ms) 把 outerStrength 补间到 0 再移除控制器 ——
+   * 直接 `remove()` 会「啪」地消失，与环的 0.2s 淡出不同步。
+   */
+  setRageOutline(on: boolean): void {
+    const fx = this.preFX;
+    if (!fx) return; // Canvas 渲染器降级
+    if (on) {
+      if (this.rageOutline) return;
+      this.rageOutline = fx.addGlow(hexToRgbInt(FX_COLORS.rageBeast), 1.5, 0, false);
+      return;
+    }
+    const glow = this.rageOutline;
+    if (!glow) return;
+    this.rageOutline = null;
+    this.scene.tweens.add({
+      targets: glow,
+      outerStrength: 0,
+      duration: FX.SKILL_FX_RAGE.outlineMs,
+      onComplete: () => {
+        // 控制器可能已被场景重建（restart）回收，remove 前判一次存在性
+        if (this.preFX?.list.includes(glow)) this.preFX.remove(glow);
+      },
+    });
   }
 }

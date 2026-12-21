@@ -17,7 +17,9 @@
 
 import { FX, EXCLUSIVE_WEAPONS, type HeroId, type WeaponId } from '@/config/balance';
 import { skillPosePlayForCast } from '@/fx/skill-pose';
-import { SKILL_RING_FRAMES } from '@/fx/fx-spec';
+import { lanternWaveMaxRadius, rageRemainPct } from '@/fx/skill-fx-math';
+import { groundYOf } from '@/fx/ground-anchor';
+import { isStunned } from '@/combat/status/status-engine';
 
 /**
  * P1-14 月啸冲锋「加尔文狂化 4s（攻速）」：GDD §4.7 未给攻速数值 → 工程锚 ×1.25（待模拟校准）。
@@ -47,6 +49,12 @@ export interface DerivativeCastPorts {
   fx: () => FxManager;
   heroId: () => HeroId;
   mapSize: () => { width: number; height: number };
+  /**
+   * 视口尺寸（设计分辨率，非世界尺寸）—— 技能特效 v3 §2 用：
+   * 提灯通屏波半径 = max(屏宽,屏高) × 0.52。**不能**用 mapSize（地图 3000 是关卡尺寸，
+   * 与「一屏」无关；提灯的全屏语义是「屏幕平面」，不是「整张地图」）。
+   */
+  screenSize: () => { width: number; height: number };
   weaponSystem: () => WeaponSystem;
   oathkeeper: () => OathkeeperRuntime;
   ownedWeaponIds: () => WeaponId[];
@@ -68,6 +76,8 @@ export class DerivativeCastBridge {
   private judgmentAura: { perSec: number; until: number } | null = null;
   /** P1-14 月啸冲锋「加尔文狂化 4s（攻速）」窗口（与血月狂化 6s 分列，不再串台） */
   private frenzyUntil = -Infinity;
+  /** 技能特效 v3：狂化倒数环是否正在驱动（边沿检测 —— 环/描边只在起止两帧切换状态） */
+  private rageAuraActive = false;
 
   attach(ports: DerivativeCastPorts): void {
     this.p = ports;
@@ -163,9 +173,29 @@ export class DerivativeCastBridge {
     const skillId = p.derivativeControllerRef().skillId;
     p.player().beginSkillPose(skillPosePlayForCast(p.player().visualFrame, skillId));
     if (skillId === 'dv_lantern_flash') {
-      const flashR = EXCLUSIVE_WEAPONS.xw_lantern.params.radius ?? 90;
-      p.fx().lanternFlash(p.player().x, p.player().y, flashR);
-      p.fx().lanternEdgeFlash(p.player().x, p.player().y, flashR);
+      // 技能特效 v3 §2（P0 修正）：**不再借** `xw_lantern.params.radius`（那是提灯武器
+      // 自身的常驻光环，见 exclusive.ts:176）。本技能遍历全体敌、无距离判定，
+      // 表现必须是「整屏被洗过」→ 通屏波半径取屏外值 max(屏宽,屏高)×0.52。
+      //
+      // 原点保持 **sprite 坐标**（不是地面）：灯芯爆点画在「提灯位置」、弹巢补满环按
+      // 交付单 §2 是「腰部金环」（`ammoRingOffsetY` 是相对锚点的偏移）。这三层都不是贴地元素，
+      // 只有贴地元素才走 groundAnchorOf —— 见 fx/ground-anchor.ts 的纪律段。
+      const screen = p.screenSize();
+      const waveR = lanternWaveMaxRadius(screen.width, screen.height);
+      const player = p.player();
+      p.fx().lanternSkillFlash(player.x, player.y, waveR, {
+        // 星眩（主理人 2026-11-30 批准补回）：**只给真的处在眩晕态**的敌画星星。
+        // 判据读状态层（`isStunned`）+ 旧散落字段（与 enemy.ts updateMovement 同一并线口径），
+        // 于是「Boss 免疫未生效」「精英抗性削减后已醒」的敌不会挂着星 —— 星眩是**状态反馈**，
+        // 谎报状态比不画更糟。FX 只读不写：这里不解引用则零副作用，`stunned` 状态本身不受影响。
+        eachDazed: (fn) => {
+          const t = p.nowSeconds();
+          p.eachActiveEnemy((e) => {
+            if (isStunned(e.cc, t) || e.stunnedUntil > t) fn(e);
+          });
+        },
+      });
+      p.fx().lanternEdgeFlash(player.x, player.y, waveR);
     }
     // 血月狂化衍生技（dv_blood_rage）：6s 伤害 +40% / 移速 +15% / 挥击不耗 HP（GDD §4.6）
     if (result.events.includes('rage')) {
@@ -193,9 +223,11 @@ export class DerivativeCastBridge {
       );
       p.fx().bloodDash(p.player().x, p.player().y, result.dash.dirX, result.dash.dirY, result.dash.distance);
     }
-    // 通用施法表现：技能环（B6 逐技演出细化）
-    const frames = SKILL_RING_FRAMES[p.heroId() as keyof typeof SKILL_RING_FRAMES];
-    if (frames) p.fx().playSkillRing(p.player().x, p.player().y, 200, frames);
+    // 技能特效 v3 §1：**删除通用技能环**（主理人 2026-11-20 决定：不要「每次释放任何
+    // 技能都会播放」的通用效果）。`playSkillRing` 本体保留（其它系统可能用），
+    // `SKILL_RING_FRAMES` 定义保留在 fx-spec.ts（交付单：「本批不再用」而非删除）。
+    // 已知后果（交付单 §1 已写明）：dv_holy_judgment / dv_moon_snipe / dv_revolver_burst
+    // 本批变成零表现，第 3 批补专属 FX。
     if (result.events.includes('heal')) {
       p.fx().requiemHeal(p.player().x, p.player().y);
     }
@@ -221,6 +253,32 @@ export class DerivativeCastBridge {
       p.exw('xw_axe').applyMutationCard({
         selfHpCost: EXCLUSIVE_WEAPONS.xw_axe.params.selfHpCost ?? 2,
       });
+    }
+
+    // ── 技能特效 v3 §5（P0）：狂化倒数环 ──────────────────────────────────────
+    // 「6 秒里什么都没有」是本批要修的核心缺口（audit §2.4）。环由**行为层每帧驱动**
+    // （交付单 §5 改法），remainPct = (rageUntil − now)/6000 钳 [0,1]。
+    // 该环不是判定范围（本技能无接触光环），所以不必与任何判定对齐，纯计时器。
+    //
+    // ⚠ NV-ENG-EXEC-37 修正（主理人实测：「狂化圈位置错误放在了角色腰部，应该在底部」）：
+    // 原来传 `p.player().y` = 画布锚点中心（128 画布 = 身体中部；160 画布的加尔文 originY 0.6
+    // → 96/160 = 腰部），所以环永远画在腰上，且换画布就会再错一次。
+    // 现改传**地面线** `groundYOf(player)`（= y + PLAYER_FOOT_OFFSET 63.5，全角色统一地线，
+    // 由 combat-display-scale 的 originY 修正保证 160 画布的脚底也落在同一条线上）。
+    // 所有贴地元素都走这一条路 —— 见 fx/ground-anchor.ts。
+    if (active) {
+      const remainMs = p.rage().remaining(now) * 1000;
+      const durMs = FX.SKILL_FX_RAGE.durMs;
+      p.fx().rageAura(p.player().x, groundYOf(p.player()), rageRemainPct(remainMs), durMs - Math.min(remainMs, durMs));
+      if (!this.rageAuraActive) {
+        this.rageAuraActive = true;
+        p.player().setRageOutline(true); // 身体 1px 暗红描边（结束 0.2s 淡出在下方失效分支）
+      }
+    } else if (this.rageAuraActive) {
+      // rageUntil 归零：移除环 + 描边淡出（0.2s；别留残影）
+      this.rageAuraActive = false;
+      p.fx().rageAuraEnd();
+      p.player().setRageOutline(false);
     }
   }
 

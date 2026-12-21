@@ -193,6 +193,11 @@ export class KillLootConsumer {
       if (p.stats().hp > before) {
         GameEvents.emit(GameEvent.HpChanged, { hp: p.stats().hp, maxHp: p.stats().maxHp });
       }
+      // 技能特效 v3 §5「击杀吸回」：4 颗血珠从尸体飞向玩家 0.35s。
+      // 挂点选择：这里已经是唯一的「狂化中击杀」分支（rage 状态 + 尸体坐标 + 玩家坐标
+      // 三者齐备），不必再在 PlayScene 加第三个 EnemyKilled 订阅。
+      // 与上面 +1 HP 同帧同节奏 → 读作「血被吸回来」，而不是「掉了一颗宝石」。
+      p.fx().rageKillOrbs(payload.x, payload.y, p.playerX(), p.playerY());
     }
     // M3-DESIGN-1 up_g_4 踏月而行：击杀后 2s 移速 +15%（PlayerStats 时间窗，无 HP 变化）
     p.stats().triggerKillSpeedBuff(now);
