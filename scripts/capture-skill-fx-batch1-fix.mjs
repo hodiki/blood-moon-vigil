@@ -158,8 +158,10 @@ async function main() {
   page.on('pageerror', (e) => errs.push(`[pageerror] ${String(e)}`));
 
   // T37-capture-log.jsonl 的测量记录，便于冻结帧、报告与实际图片逐条对账。
+  // 说明记录（无图片文件）原样保留，不能当成路径解析。
   const push = (o) => {
-    const rec = { ...o, file: path.relative('.', path.resolve(o.file)).split(path.sep).join('/') };
+    const file = typeof o.file === 'string' ? path.relative('.', path.resolve(o.file)).split(path.sep).join('/') : o.file;
+    const rec = { ...o, file };
     records.push(rec);
     console.log(JSON.stringify(rec));
   };
